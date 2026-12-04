@@ -7,6 +7,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 ### Added
 
 - Disk usage of images, containers, local volumes and build cache from `docker system df`, with a problem when unused images or build cache reach 10 GB.
+- Docker Compose version, for the `docker compose` plugin and a standalone `docker-compose`, with a problem for the unmaintained Compose v1.
 
 ## [0.1.0]
 

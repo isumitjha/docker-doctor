@@ -202,6 +202,16 @@ def diagnose(machine: str) -> dict:
         problems.append(unreachable(last_line(error, secrets), environment))
     forced = environment.get("DOCKER_DEFAULT_PLATFORM")
     problems += emulation_problems(host, arch(server.get("Arch", "")), endpoint, forced)
+    output, error = run("docker-compose", "version", "--short")
+    compose = {
+        "plugin": parse(run("docker", "compose", "version", "--format", "json")[0]).get("version"),
+        "standalone": None if error else output.strip() or None,
+    }
+    if compose["standalone"] and compose["standalone"].startswith("1."):
+        problems.append(
+            f"docker-compose {compose['standalone']} is Compose v1, which is no longer maintained\n"
+            "Use `docker compose` (Compose v2) instead, and uninstall the old docker-compose"
+        )
 
     return {
         "machine": host,
@@ -219,6 +229,7 @@ def diagnose(machine: str) -> dict:
         }
         if server
         else None,
+        "compose": compose,
         "environment": environment,
         "disk": disk,
         "problems": problems,
@@ -237,6 +248,10 @@ def render(report: dict) -> str:
         lines.append(f"Server   {server['version']} ({server['platform']}){system}")
     else:
         lines.append("Server   not reachable")
+    compose = report["compose"]
+    found = [f"{compose['plugin']} (docker compose)"] if compose["plugin"] else []
+    found += [f"{compose['standalone']} (docker-compose)"] if compose["standalone"] else []
+    lines.append(f"Compose  {', '.join(found) or 'not installed'}")
     width = max(map(len, ENVIRONMENT))
     lines += ["", "Environment"] + [
         f"  {name:<{width}}  {report['environment'].get(name, 'not set')}" for name in ENVIRONMENT

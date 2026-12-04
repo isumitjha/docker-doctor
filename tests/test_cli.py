@@ -40,6 +40,7 @@ NOT_RUNNING = (
 )
 DOWN = (json.dumps({"Client": CLIENT, "Server": None}), NOT_RUNNING, 1)
 HIDDEN = "the error is not shown, as it may contain the credentials in the Docker address"
+NO_PLUGIN = ("", "docker: unknown command: docker compose", 1)
 
 # Answers each subcommand from files named after it, and logs every call.
 FAKE = """#!/bin/sh
@@ -68,6 +69,7 @@ def fake_docker(tmp_path, monkeypatch):
             "context": (CONTEXT, "", 0),
             "info": (INFO, "", 0),
             "system": (DF, "", 0),
+            "compose": ('{"version":"v5.1.4"}', "", 0),
         }
         for command, (stdout, stderr, code) in (healthy | answers).items():
             (tmp_path / f"{command}.out").write_text(stdout)
@@ -76,6 +78,13 @@ def fake_docker(tmp_path, monkeypatch):
         return tmp_path / "calls"
 
     return install
+
+
+def fake_compose(directory, version):
+    """A standalone `docker-compose` that only answers `version --short`."""
+    script = directory / "docker-compose"
+    script.write_text(f'#!/bin/sh\n[ "$*" = "version --short" ] && echo {version}\n')
+    script.chmod(0o755)
 
 
 @pytest.mark.parametrize(
@@ -190,12 +199,14 @@ def test_healthy_setup_runs_only_read_only_commands(fake_docker, capsys):
     assert "Client   29.8.1 (darwin/arm64)" in out
     assert "Context  desktop-linux  unix:///var/run/docker.sock" in out
     assert "Server   29.8.1 (linux/arm64) on Docker Desktop" in out
+    assert "Compose  v5.1.4 (docker compose)\n" in out
     assert "none found" in out
     assert calls.read_text().splitlines() == [
         "version --format {{json .}}",
         "context inspect --format {{json .}}",
         "info --format {{json .}}",
         "system df --format {{json .}}",
+        "compose version --format json",
     ]
 
 
@@ -234,6 +245,28 @@ def test_unused_images_and_build_cache_from_10_gb_are_problems(fake_docker):
     ]
     assert problems[0].endswith("then run `docker image prune --all`")
     assert problems[1].endswith("then run `docker builder prune --all`")
+
+
+def test_compose_plugin_and_standalone(fake_docker, tmp_path, capsys):
+    fake_docker()
+    fake_compose(tmp_path, "5.5.1")
+    assert main([]) == 0
+    assert "Compose  v5.1.4 (docker compose), 5.5.1 (docker-compose)" in capsys.readouterr().out
+
+
+def test_missing_compose_is_not_a_problem(fake_docker, capsys):
+    fake_docker(compose=NO_PLUGIN)
+    assert main([]) == 0
+    assert "Compose  not installed" in capsys.readouterr().out
+
+
+def test_compose_v1_is_a_problem(fake_docker, tmp_path):
+    fake_docker(compose=NO_PLUGIN)
+    fake_compose(tmp_path, "1.29.2")
+    report = diagnose("arm64")
+    assert report["compose"] == {"plugin": None, "standalone": "1.29.2"}
+    [problem] = report["problems"]
+    assert problem.startswith("docker-compose 1.29.2 is Compose v1, which is no longer maintained")
 
 
 def test_failing_disk_usage_is_a_problem(fake_docker):
@@ -347,6 +380,7 @@ def test_control_characters_from_docker_are_not_printed(fake_docker, capsys):
         version=(json.dumps({"Client": CLIENT, "Server": server}), "", 0),
         info=(json.dumps(info), "", 0),
         system=(json.dumps({"Type": "Images\x1b[8m", "Size": "1B"}), "", 0),
+        compose=(json.dumps({"version": "v5.1.4\x1b[8m"}), "", 0),
     )
     assert main([]) == 1
     out = capsys.readouterr().out
@@ -354,6 +388,7 @@ def test_control_characters_from_docker_are_not_printed(fake_docker, capsys):
     assert "Server   29.8.1?[2J (linux/arm64) on ?]0;owned?Ubuntu\n" in out
     assert "! Daemon: ?[8mhidden" in out
     assert "\n  Images?[8m  " in out
+    assert "Compose  v5.1.4?[8m (docker compose)\n" in out
 
 
 def test_missing_context(fake_docker, monkeypatch, capsys):
@@ -434,7 +469,7 @@ def test_nothing_is_run_from_the_current_folder(fake_docker, tmp_path, monkeypat
     calls = fake_docker()
     folder = tmp_path / "untrusted"
     folder.mkdir()
-    for name in ["docker"]:
+    for name in ["docker", "docker-compose"]:
         (folder / name).write_text(f"#!/bin/sh\necho {name} >> '{tmp_path}/planted'\n")
         (folder / name).chmod(0o755)
     monkeypatch.chdir(folder)
