@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Disk usage of images, containers, local volumes and build cache from `docker system df`, with a problem when unused images or build cache reach 10 GB.
+
 ## [0.1.0]
 
 ### Added

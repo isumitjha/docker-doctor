@@ -14,6 +14,18 @@ TIMEOUT = 10
 ENVIRONMENT = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_DEFAULT_PLATFORM")
 # Docker uses Go's architecture names; platform.machine() uses the kernel's.
 ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "arm"}
+# Report columns and the `docker system df` fields they come from.
+DISK = {
+    "type": "Type",
+    "total": "TotalCount",
+    "active": "Active",
+    "size": "Size",
+    "reclaimable": "Reclaimable",
+}
+# Only images and build cache: unused volumes can still hold data someone needs.
+PRUNE = {"Images": "docker image prune --all", "Build Cache": "docker builder prune --all"}
+RECLAIMABLE_LIMIT = 10 * 1000**3
+UNITS = {"B": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4, "PB": 1000**5}
 
 
 def absolute_path() -> str:
@@ -38,7 +50,8 @@ def run(*command: str) -> tuple[str, str]:
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return "", f"`{' '.join(command[:2])}` did not answer within {TIMEOUT} seconds"
+        name = " ".join(command).partition(" --")[0]
+        return "", f"`{name}` did not answer within {TIMEOUT} seconds"
     except OSError as exc:
         return "", str(exc)
     if result.returncode:
@@ -71,6 +84,12 @@ def printable(text: str) -> str:
     """Replace control characters except newlines, so the daemon cannot send escape codes to
     the terminal."""
     return "".join(char if char.isprintable() or char == "\n" else "?" for char in text)
+
+
+def size(text: str) -> float:
+    """Bytes in a size as docker prints it, such as `2.498GB (94%)`."""
+    match = re.match(r"([\d.]+)\s*([kMGTP]?B)", text)
+    return float(match[1]) * UNITS[match[2]] if match else 0
 
 
 def arch(name: str) -> str:
@@ -154,7 +173,7 @@ def diagnose(machine: str) -> dict:
     environment = {name: redact(value, secrets) for name, value in values.items()}
     endpoint = redact(address, secrets)
 
-    problems, info = [], {}
+    problems, info, disk = [], {}, []
     if "DOCKER_HOST" in environment and "DOCKER_CONTEXT" in environment:
         problems.append(
             "DOCKER_HOST and DOCKER_CONTEXT are both set\n"
@@ -168,6 +187,17 @@ def diagnose(machine: str) -> dict:
         for warning in info.get("Warnings") or []:
             line = " ".join(redact(warning, secrets).split())
             problems.append("Daemon: " + line.removeprefix("WARNING: "))
+        output, error = run("docker", "system", "df", "--format", "{{json .}}")
+        if error:
+            problems.append(f"`docker system df` failed: {last_line(error, secrets)}")
+        rows = filter(None, map(parse, output.splitlines()))
+        disk = [{ours: str(row.get(theirs, "")) for ours, theirs in DISK.items()} for row in rows]
+        for row in disk:
+            if row["type"] in PRUNE and size(row["reclaimable"]) >= RECLAIMABLE_LIMIT:
+                problems.append(
+                    f"{row['type']}: {row['reclaimable']} can be reclaimed\n"
+                    f"Review it with `docker system df -v`, then run `{PRUNE[row['type']]}`"
+                )
     else:
         problems.append(unreachable(last_line(error, secrets), environment))
     forced = environment.get("DOCKER_DEFAULT_PLATFORM")
@@ -190,6 +220,7 @@ def diagnose(machine: str) -> dict:
         if server
         else None,
         "environment": environment,
+        "disk": disk,
         "problems": problems,
     }
 
@@ -210,6 +241,14 @@ def render(report: dict) -> str:
     lines += ["", "Environment"] + [
         f"  {name:<{width}}  {report['environment'].get(name, 'not set')}" for name in ENVIRONMENT
     ]
+    if report["disk"]:
+        rows = [[column.upper() for column in DISK]]
+        rows += [[row[column] for column in DISK] for row in report["disk"]]
+        widths = [max(len(row[index]) for row in rows) for index in range(len(DISK))]
+        lines += ["", "Disk usage"] + [
+            "  " + "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip()
+            for row in rows
+        ]
     lines += ["", "Problems"] + [
         "  ! " + problem.replace("\n", "\n    ") for problem in report["problems"]
     ]

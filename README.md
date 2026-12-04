@@ -3,7 +3,7 @@
 [![CI](https://github.com/isumitjha/docker-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/isumitjha/docker-doctor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-"Cannot connect to the Docker daemon." Is it not running, is it the socket permissions, or is `DOCKER_HOST` pointing at a machine you forgot about? Why is every build on this Apple Silicon laptop so slow? `docker-doctor` runs the handful of read-only `docker` commands you would otherwise run by hand and tells you what is wrong. It never starts, pulls, builds or removes anything.
+"Cannot connect to the Docker daemon." Is it not running, is it the socket permissions, or is `DOCKER_HOST` pointing at a machine you forgot about? Why is every build on this Apple Silicon laptop so slow, and where did 40 GB of disk go? `docker-doctor` runs the handful of read-only `docker` commands you would otherwise run by hand and tells you what is wrong. It never starts, pulls, builds or removes anything.
 
 ## Install
 
@@ -15,7 +15,7 @@ uv tool install git+https://github.com/isumitjha/docker-doctor
 
 ## Usage
 
-On an Apple Silicon Mac where an old shell profile still sets `DOCKER_DEFAULT_PLATFORM`:
+On an Apple Silicon Mac where an old shell profile still sets `DOCKER_DEFAULT_PLATFORM` and build cache has piled up:
 
 ```console
 $ docker-doctor
@@ -29,7 +29,16 @@ Environment
   DOCKER_CONTEXT           not set
   DOCKER_DEFAULT_PLATFORM  linux/amd64
 
+Disk usage
+  TYPE           TOTAL  ACTIVE  SIZE     RECLAIMABLE
+  Images         14     3       9.415GB  7.802GB (82%)
+  Containers     3      1       1.204MB  0B (0%)
+  Local Volumes  4      2       1.128GB  412.3MB (36%)
+  Build Cache    212    0       13.47GB  13.47GB
+
 Problems
+  ! Build Cache: 13.47GB can be reclaimed
+    Review it with `docker system df -v`, then run `docker builder prune --all`
   ! DOCKER_DEFAULT_PLATFORM=linux/amd64 makes every build and container amd64, so the arm64 server runs them under emulation
     Unset it unless you need amd64 images, and pass --platform where you do
 ```
@@ -61,6 +70,7 @@ Problems
 - **Environment:** `DOCKER_HOST`, `DOCKER_CONTEXT` and `DOCKER_DEFAULT_PLATFORM`, and a problem when `DOCKER_HOST` and `DOCKER_CONTEXT` are both set.
 - **Architecture:** a `DOCKER_DEFAULT_PLATFORM` that differs from the server's architecture, or a local Docker VM built for another architecture than this machine. Both make every container run under emulation, which is slow. An Apple Silicon Mac counts as arm64 even when Python runs under Rosetta and reports x86_64.
 - **Daemon warnings:** everything the daemon reports in `docker info`, such as missing swap limit support or an unencrypted TCP socket.
+- **Disk usage:** size and reclaimable space of images, containers, local volumes and build cache, from `docker system df`. Unused images or build cache of 10 GB or more is a problem, with the command that frees it. Volumes are never flagged, because an unused volume can still hold data you need. `docker-doctor` itself never deletes anything.
 
 ## Exit codes
 
@@ -72,7 +82,7 @@ Problems
 
 ## Privacy and safety
 
-- `docker-doctor` only runs `docker version`, `docker context inspect` and `docker info`, each with `--format '{{json .}}'`, a fixed argument list (no shell) and a 10-second timeout. It parses Docker's JSON output instead of scraping text. On a Mac where Python reports x86_64, it also runs `/usr/sbin/sysctl -n hw.optional.arm64` to tell Rosetta from an Intel Mac.
+- `docker-doctor` only runs `docker version`, `docker context inspect`, `docker info` and `docker system df`, each with `--format '{{json .}}'`, a fixed argument list (no shell) and a 10-second timeout. It parses Docker's JSON output instead of scraping text. On a Mac where Python reports x86_64, it also runs `/usr/sbin/sysctl -n hw.optional.arm64` to tell Rosetta from an Intel Mac.
 - `docker` is looked up only in absolute `PATH` entries and run by its full path, so a `docker` file in the current folder is never run, even when `PATH` contains `.` or an empty entry.
 - It never runs containers, pulls images, prunes, or changes your context or configuration, and it sends nothing anywhere except to the Docker daemon you already use.
 - Of your environment, it prints only `DOCKER_HOST`, `DOCKER_CONTEXT` and `DOCKER_DEFAULT_PLATFORM`. User names and passwords in `DOCKER_HOST` and in the context's address, as in `tcp://user:secret@host:2376`, are removed before anything is printed: everything up to the last `@`, even when the password contains `@`, `/` or spaces. When an address has credentials, an error from `docker` that mentions them, or says it could not parse the address, is not shown, because it can quote part of the password.
@@ -90,7 +100,6 @@ Tests use a stand-in `docker` script, so they run anywhere without Docker. See [
 
 ## Roadmap
 
-- Disk usage and reclaimable space from `docker system df`
 - Docker Compose version, and a warning for the retired Compose v1
 - JSON output for scripts and CI
 
