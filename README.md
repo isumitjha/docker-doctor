@@ -64,6 +64,18 @@ Problems
     Start Docker Desktop, Colima or the docker service, or switch to a working context with `docker context use`
 ```
 
+For scripts and CI, `--json` prints the same report as JSON, with the same exit codes. On the Mac above:
+
+```console
+$ docker-doctor --json | jq '{server: .server.version, problems: (.problems | length)}'
+{
+  "server": "29.8.1",
+  "problems": 2
+}
+```
+
+The object has the keys `machine`, `client`, `context`, `server`, `compose`, `environment`, `disk` and `problems`. `client` and `server` are `null` when `docker` cannot tell them, and `disk` is empty when the daemon is not reachable. Each problem is a string; when it has a second line, that line suggests a fix.
+
 ## What it checks
 
 - **Client:** the `docker` CLI version and platform.
@@ -89,7 +101,7 @@ Problems
 - `docker` and `docker-compose` are looked up only in absolute `PATH` entries and run by their full path, so a file with either name in the current folder is never run, even when `PATH` contains `.` or an empty entry.
 - It never runs containers, pulls images, prunes, or changes your context or configuration, and it sends nothing anywhere except to the Docker daemon you already use.
 - Of your environment, it prints only `DOCKER_HOST`, `DOCKER_CONTEXT` and `DOCKER_DEFAULT_PLATFORM`. User names and passwords in `DOCKER_HOST` and in the context's address, as in `tcp://user:secret@host:2376`, are removed before anything is printed: everything up to the last `@`, even when the password contains `@`, `/` or spaces. When an address has credentials, an error from `docker` that mentions them, or says it could not parse the address, is not shown, because it can quote part of the password.
-- Control characters in what Docker reports are printed as `?`, so a daemon cannot send escape sequences to your terminal.
+- Control characters in what Docker reports are printed as `?`, and escaped in `--json` output, so a daemon cannot send escape sequences to your terminal.
 
 ## Development
 
@@ -100,10 +112,6 @@ uv run pytest
 ```
 
 Tests use a stand-in `docker` script, so they run anywhere without Docker. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- JSON output for scripts and CI
 
 ## License
 

@@ -269,6 +269,54 @@ def test_compose_v1_is_a_problem(fake_docker, tmp_path):
     assert problem.startswith("docker-compose 1.29.2 is Compose v1, which is no longer maintained")
 
 
+def test_json_output(fake_docker, capsys):
+    fake_docker()
+    assert main(["--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert list(report) == [
+        "machine",
+        "client",
+        "context",
+        "server",
+        "compose",
+        "environment",
+        "disk",
+        "problems",
+    ]
+    assert report["server"] == {
+        "version": "29.8.1",
+        "platform": "linux/arm64",
+        "system": "Docker Desktop",
+    }
+    assert report["disk"][0] == {
+        "type": "Images",
+        "total": "6",
+        "active": "2",
+        "size": "2.631GB",
+        "reclaimable": "2.498GB (94%)",
+    }
+    assert report["problems"] == []
+
+
+def test_json_output_keeps_exit_code_and_redaction(fake_docker, monkeypatch, capsys):
+    url = "tcp://alice:p@ss word@build.example.com:2376"
+    monkeypatch.setenv("DOCKER_HOST", url)
+    fake_docker(
+        version=(DOWN[0], f'parse "{url}": net/url: invalid userinfo', 1),
+        context=(CONTEXT.replace("desktop-linux", "desktop-linux\\u001b[2J"), "", 0),
+    )
+    assert main(["--json"]) == 1
+    out = capsys.readouterr().out
+    for secret in ("alice", "p@ss", "ss word"):
+        assert secret not in out
+    assert "\x1b" not in out  # json.dumps escapes control characters
+    report = json.loads(out)
+    assert report["server"] is None
+    assert report["context"]["name"] == "desktop-linux\x1b[2J"
+    assert report["environment"] == {"DOCKER_HOST": "tcp://build.example.com:2376"}
+    assert report["problems"][0].startswith(f"Cannot reach the Docker daemon: {HIDDEN}\n")
+
+
 def test_failing_disk_usage_is_a_problem(fake_docker):
     fake_docker(system=("", "", 1))
     report = diagnose("arm64")

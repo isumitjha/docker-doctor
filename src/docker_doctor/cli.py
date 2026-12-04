@@ -279,12 +279,13 @@ def main(argv: list[str] | None = None) -> int:
         epilog="Exit status: 0 if no problems were found, 1 if there were, "
         "2 if docker is missing or the arguments are invalid.",
     )
+    parser.add_argument("--json", action="store_true", help="print the report as JSON")
     parser.add_argument("--version", action="version", version=version("isumitjha-docker-doctor"))
-    parser.parse_args(argv)
+    args = parser.parse_args(argv)
     if not shutil.which("docker", path=absolute_path()):
         parser.exit(2, "docker-doctor: docker was not found on PATH\n")
     report = diagnose(host_arch(platform.system(), platform.machine()))
-    print(render(report))
+    print(json.dumps(report, indent=2) if args.json else render(report))
     return 1 if report["problems"] else 0
 
 
