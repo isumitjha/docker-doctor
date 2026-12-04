@@ -15,6 +15,7 @@ from docker_doctor.cli import (
     host_arch,
     main,
     redact,
+    size,
 )
 
 CLIENT = {"Version": "29.8.1", "Os": "darwin", "Arch": "arm64", "Context": "desktop-linux"}
@@ -24,6 +25,13 @@ CONTEXT = json.dumps(
     {"Name": "desktop-linux", "Endpoints": {"docker": {"Host": "unix:///var/run/docker.sock"}}}
 )
 INFO = json.dumps({"OperatingSystem": "Docker Desktop", "Warnings": None})
+# As printed by `docker system df --format '{{json .}}'`: one object per line.
+DF = """\
+{"Active":"2","Reclaimable":"2.498GB (94%)","Size":"2.631GB","TotalCount":"6","Type":"Images"}
+{"Active":"1","Reclaimable":"1.114kB (49%)","Size":"2.23kB","TotalCount":"7","Type":"Containers"}
+{"Active":"0","Reclaimable":"256.5MB (100%)","Size":"256.5MB","TotalCount":"1","Type":"Local Volumes"}
+{"Active":"0","Reclaimable":"158B","Size":"158B","TotalCount":"17","Type":"Build Cache"}
+"""
 # What docker 29 prints when nothing listens on the socket.
 NOT_RUNNING = (
     "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is"
@@ -55,7 +63,12 @@ def fake_docker(tmp_path, monkeypatch):
     script.chmod(0o755)
 
     def install(**answers):
-        healthy = {"version": (VERSION, "", 0), "context": (CONTEXT, "", 0), "info": (INFO, "", 0)}
+        healthy = {
+            "version": (VERSION, "", 0),
+            "context": (CONTEXT, "", 0),
+            "info": (INFO, "", 0),
+            "system": (DF, "", 0),
+        }
         for command, (stdout, stderr, code) in (healthy | answers).items():
             (tmp_path / f"{command}.out").write_text(stdout)
             (tmp_path / f"{command}.err").write_text(stderr)
@@ -102,6 +115,21 @@ def test_known_credentials_are_removed_whatever_they_contain(address, userinfo, 
     assert credentials(address) == userinfo
     assert redact(address, [userinfo]) == redacted
     assert redact(f'dial "{address}": refused', [userinfo]) == f'dial "{redacted}": refused'
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2.498GB (94%)", 2.498e9),
+        ("1.114kB (49%)", 1114),
+        ("158B", 158),
+        ("2.547 GB", 2.547e9),
+        ("0B", 0),
+        ("", 0),
+    ],
+)
+def test_size_reads_docker_sizes(text, expected):
+    assert size(text) == pytest.approx(expected)
 
 
 def test_arch_uses_docker_names():
@@ -167,6 +195,7 @@ def test_healthy_setup_runs_only_read_only_commands(fake_docker, capsys):
         "version --format {{json .}}",
         "context inspect --format {{json .}}",
         "info --format {{json .}}",
+        "system df --format {{json .}}",
     ]
 
 
@@ -177,7 +206,41 @@ def test_daemon_not_running(fake_docker, capsys):
     assert "Server   not reachable" in out
     assert f"! Cannot reach the Docker daemon: {NOT_RUNNING}" in out
     assert "Start Docker Desktop" in out
+    assert "Disk usage" not in out
     assert "info" not in calls.read_text()
+    assert "system" not in calls.read_text()
+
+
+def test_disk_usage_table(fake_docker, capsys):
+    fake_docker()
+    assert main([]) == 0
+    out = capsys.readouterr().out
+    table = out.split("Disk usage\n")[1].split("\n\n")[0].splitlines()
+    assert table[0].split() == ["TYPE", "TOTAL", "ACTIVE", "SIZE", "RECLAIMABLE"]
+    assert table[1].split() == ["Images", "6", "2", "2.631GB", "2.498GB", "(94%)"]
+    assert table[3].startswith("  Local Volumes  1      0       256.5MB")
+    assert table[0].index("SIZE") == table[1].index("2.631GB")
+    assert all(line == line.rstrip() for line in table)
+
+
+def test_unused_images_and_build_cache_from_10_gb_are_problems(fake_docker):
+    rows = [("Images", "12.5GB (88%)"), ("Local Volumes", "31GB (100%)"), ("Build Cache", "10GB")]
+    df = "\n".join(json.dumps({"Type": kind, "Reclaimable": free}) for kind, free in rows)
+    fake_docker(system=(df, "", 0))
+    problems = diagnose("arm64")["problems"]
+    assert [problem.splitlines()[0] for problem in problems] == [
+        "Images: 12.5GB (88%) can be reclaimed",
+        "Build Cache: 10GB can be reclaimed",
+    ]
+    assert problems[0].endswith("then run `docker image prune --all`")
+    assert problems[1].endswith("then run `docker builder prune --all`")
+
+
+def test_failing_disk_usage_is_a_problem(fake_docker):
+    fake_docker(system=("", "", 1))
+    report = diagnose("arm64")
+    assert report["disk"] == []
+    assert report["problems"] == ["`docker system df` failed: exit status 1"]
 
 
 def test_permission_denied_on_the_socket(fake_docker):
@@ -283,12 +346,14 @@ def test_control_characters_from_docker_are_not_printed(fake_docker, capsys):
     fake_docker(
         version=(json.dumps({"Client": CLIENT, "Server": server}), "", 0),
         info=(json.dumps(info), "", 0),
+        system=(json.dumps({"Type": "Images\x1b[8m", "Size": "1B"}), "", 0),
     )
     assert main([]) == 1
     out = capsys.readouterr().out
     assert all(char.isprintable() or char == "\n" for char in out)
     assert "Server   29.8.1?[2J (linux/arm64) on ?]0;owned?Ubuntu\n" in out
     assert "! Daemon: ?[8mhidden" in out
+    assert "\n  Images?[8m  " in out
 
 
 def test_missing_context(fake_docker, monkeypatch, capsys):
