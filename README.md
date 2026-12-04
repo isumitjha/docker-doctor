@@ -23,6 +23,7 @@ Machine  arm64
 Client   29.8.1 (darwin/arm64)
 Context  desktop-linux  unix:///Users/me/.docker/run/docker.sock
 Server   29.8.1 (linux/arm64) on Docker Desktop
+Compose  v5.1.4 (docker compose)
 
 Environment
   DOCKER_HOST              not set
@@ -51,6 +52,7 @@ Machine  amd64
 Client   29.8.1 (linux/amd64)
 Context  default  unix:///var/run/docker.sock
 Server   not reachable
+Compose  v5.1.4 (docker compose)
 
 Environment
   DOCKER_HOST              not set
@@ -70,6 +72,7 @@ Problems
 - **Environment:** `DOCKER_HOST`, `DOCKER_CONTEXT` and `DOCKER_DEFAULT_PLATFORM`, and a problem when `DOCKER_HOST` and `DOCKER_CONTEXT` are both set.
 - **Architecture:** a `DOCKER_DEFAULT_PLATFORM` that differs from the server's architecture, or a local Docker VM built for another architecture than this machine. Both make every container run under emulation, which is slow. An Apple Silicon Mac counts as arm64 even when Python runs under Rosetta and reports x86_64.
 - **Daemon warnings:** everything the daemon reports in `docker info`, such as missing swap limit support or an unencrypted TCP socket.
+- **Compose:** the version of the `docker compose` plugin and of any standalone `docker-compose` on `PATH`. A standalone Compose v1 (`docker-compose` 1.x) is a problem, because it is no longer maintained. Compose that is not installed is reported, but is not a problem.
 - **Disk usage:** size and reclaimable space of images, containers, local volumes and build cache, from `docker system df`. Unused images or build cache of 10 GB or more is a problem, with the command that frees it. Volumes are never flagged, because an unused volume can still hold data you need. `docker-doctor` itself never deletes anything.
 
 ## Exit codes
@@ -82,8 +85,8 @@ Problems
 
 ## Privacy and safety
 
-- `docker-doctor` only runs `docker version`, `docker context inspect`, `docker info` and `docker system df`, each with `--format '{{json .}}'`, a fixed argument list (no shell) and a 10-second timeout. It parses Docker's JSON output instead of scraping text. On a Mac where Python reports x86_64, it also runs `/usr/sbin/sysctl -n hw.optional.arm64` to tell Rosetta from an Intel Mac.
-- `docker` is looked up only in absolute `PATH` entries and run by its full path, so a `docker` file in the current folder is never run, even when `PATH` contains `.` or an empty entry.
+- `docker-doctor` only runs `docker version`, `docker context inspect`, `docker info`, `docker system df`, `docker compose version` and `docker-compose version --short`, each with a fixed argument list (no shell) and a 10-second timeout. It asks Docker for JSON and parses it, instead of scraping text. On a Mac where Python reports x86_64, it also runs `/usr/sbin/sysctl -n hw.optional.arm64` to tell Rosetta from an Intel Mac.
+- `docker` and `docker-compose` are looked up only in absolute `PATH` entries and run by their full path, so a file with either name in the current folder is never run, even when `PATH` contains `.` or an empty entry.
 - It never runs containers, pulls images, prunes, or changes your context or configuration, and it sends nothing anywhere except to the Docker daemon you already use.
 - Of your environment, it prints only `DOCKER_HOST`, `DOCKER_CONTEXT` and `DOCKER_DEFAULT_PLATFORM`. User names and passwords in `DOCKER_HOST` and in the context's address, as in `tcp://user:secret@host:2376`, are removed before anything is printed: everything up to the last `@`, even when the password contains `@`, `/` or spaces. When an address has credentials, an error from `docker` that mentions them, or says it could not parse the address, is not shown, because it can quote part of the password.
 - Control characters in what Docker reports are printed as `?`, so a daemon cannot send escape sequences to your terminal.
@@ -100,7 +103,6 @@ Tests use a stand-in `docker` script, so they run anywhere without Docker. See [
 
 ## Roadmap
 
-- Docker Compose version, and a warning for the retired Compose v1
 - JSON output for scripts and CI
 
 ## License
